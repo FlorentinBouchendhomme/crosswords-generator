@@ -78,6 +78,19 @@ impl Bitset {
         }
     }
 
+    /// `self &= !other`: remove every bit set in `other`.
+    pub fn and_not_with(&mut self, other: &Bitset) {
+        debug_assert_eq!(self.len, other.len);
+        for (a, b) in self.blocks.iter_mut().zip(&other.blocks) {
+            *a &= !*b;
+        }
+    }
+
+    /// Clear every bit.
+    pub fn clear_all(&mut self) {
+        self.blocks.fill(0);
+    }
+
     /// `self |= other`.
     pub fn or_with(&mut self, other: &Bitset) {
         debug_assert_eq!(self.len, other.len);
@@ -157,5 +170,18 @@ mod tests {
         a.or_with(&b);
         assert_eq!(a.count(), 3);
         assert!(!Bitset::empty(70).intersects(&a));
+    }
+
+    #[test]
+    fn and_not_and_clear_all() {
+        let mut a = Bitset::full(70);
+        let mut b = Bitset::empty(70);
+        b.set(0);
+        b.set(65);
+        a.and_not_with(&b);
+        assert_eq!(a.count(), 68);
+        assert!(!a.get(0) && !a.get(65) && a.get(1));
+        a.clear_all();
+        assert!(a.none());
     }
 }

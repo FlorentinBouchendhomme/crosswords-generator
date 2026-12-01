@@ -207,8 +207,8 @@ mod tests {
     #[test]
     fn every_white_cell_is_in_a_slot() {
         let (g, m) = example();
-        for i in 0..g.size() {
-            let [a, d] = m.cell_slots[i];
+        assert_eq!(m.cell_slots.len(), g.size());
+        for (i, &[a, d]) in m.cell_slots.iter().enumerate() {
             assert_eq!(g.is_black_idx(i), a.is_none() && d.is_none(), "cell {i}");
         }
     }

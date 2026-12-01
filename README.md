@@ -25,7 +25,27 @@ goes into one question: _which words still fit this slot?_ This project answers 
 ```sh
 cargo run --release -- CHA_ ___TE            # query dictionary patterns
 cargo run --release -- skeleton 9 13 0.12 42 # black-square layout: width height ratio seed
-cargo test
+cargo run --release -- fill 9 13 0.12 42     # layout + words (retries a new layout as needed)
+cargo run --release -- fill example          # fill the 9×13 example layout
+cargo test                                   # the real-dictionary test needs the JSON file
+```
+
+Example (`fill example 1`, 5 ms):
+
+```
+E T A G E A S S E
+M I R # P E S O N
+B R A M E R # P T
+L # B A L A F R E
+A V I S A # L A S
+V E S S I G O N #
+E T A I # E T O C
+R I # F I A T # H
+O S E # L I A G E
+N # S K I S # L V
+S E C H E # D U E
+# C H A N G E A T
+G U E T # O P U S
 ```
 
 ### Black-square rules
@@ -52,7 +72,19 @@ dropped.
 - [x] **Step 2: grid skeleton and slot extraction** (`src/grid.rs`, `src/skeleton.rs`,
       `src/slots.rs`, `src/rng.rs`): a 9×13 layout takes about 45 µs; seeded, so any layout
       can be reproduced.
-- [ ] Step 3: solver (bitset domains, arc consistency, MRV, no duplicate words)
+- [x] **Step 3: solver** (`src/solver.rs`): bitset domains, arc consistency on cell letter
+      masks, fewest-candidates-first search, no duplicate words. Single thread, restarting
+      with a new layout every 2,000 words tried:
+
+      | Size  | Black | Time (3 seeds)  |
+      | ----- | ----- | --------------- |
+      | 7×7   | 12%   | ~1 ms           |
+      | 9×9   | 12%   | 2–21 ms         |
+      | 9×13  | 12%   | 6–250 ms        |
+      | 11×11 | 12%   | 13–613 ms       |
+      | 13×13 | 12%   | 1.0–6.5 s       |
+      | 15×15 | 15%   | 21–523 ms       |
+      | 15×15 | 12%   | 2.8–24 s        |
 - [ ] Step 4: parallel restarts and `gen` / `bench` CLI
 - [ ] Step 5: benchmarks for 7×7 to 15×15
 - [ ] Step 6: WASM web page and clues
