@@ -23,9 +23,22 @@ goes into one question: _which words still fit this slot?_ This project answers 
 ## Usage
 
 ```sh
-cargo run --release -- CHA_ ___TE # query dictionary patterns
+cargo run --release -- CHA_ ___TE            # query dictionary patterns
+cargo run --release -- skeleton 9 13 0.12 42 # black-square layout: width height ratio seed
 cargo test
 ```
+
+### Black-square rules
+
+A layout is valid when:
+
+- no two black squares are side by side (diagonal is fine). The number of allowed
+  side-by-side pairs can be raised, e.g. to 2 or 3;
+- every white cell is part of at least one word of 2+ letters;
+- all white cells are connected;
+- 2-letter words are capped (default: one per 20 cells), because French has only ~200 of them;
+- black squares are spread out: by default at most `ceil(blacks / rows)` per row and
+  `ceil(blacks / columns)` per column (2 and 2 on a 9×13 grid).
 
 The dictionary is read from `all_french_words_normalized.json`. It can be `{"words": [...]}` or
 a plain JSON array. Entries are uppercased, accents are removed, hyphens, spaces and
@@ -36,7 +49,9 @@ dropped.
 
 - [x] **Step 1: dictionary and bitset index** (`src/dict.rs`, `src/bitset.rs`): 323,678 unique
       words load in about 125 ms in release mode; a pattern query takes microseconds.
-- [ ] Step 2: grid skeleton (black-square rules) and slot extraction
+- [x] **Step 2: grid skeleton and slot extraction** (`src/grid.rs`, `src/skeleton.rs`,
+      `src/slots.rs`, `src/rng.rs`): a 9×13 layout takes about 45 µs; seeded, so any layout
+      can be reproduced.
 - [ ] Step 3: solver (bitset domains, arc consistency, MRV, no duplicate words)
 - [ ] Step 4: parallel restarts and `gen` / `bench` CLI
 - [ ] Step 5: benchmarks for 7×7 to 15×15
