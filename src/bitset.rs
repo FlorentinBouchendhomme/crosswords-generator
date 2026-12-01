@@ -46,26 +46,23 @@ impl Bitset {
     #[inline]
     pub fn set(&mut self, i: usize) {
         debug_assert!(i < self.len);
-        self.blocks[i / 64] |= 1 << i % 64;
+        self.blocks[i / 64] |= 1 << (i % 64);
     }
 
     #[inline]
     pub fn clear(&mut self, i: usize) {
         debug_assert!(i < self.len);
-        self.blocks[i / 64] &= !(1 << i % 64);
+        self.blocks[i / 64] &= !(1 << (i % 64));
     }
 
     #[inline]
     pub fn get(&self, i: usize) -> bool {
-        ((self.blocks[i / 64] >> i % 64) & 1) == 1
+        (self.blocks[i / 64] >> (i % 64)) & 1 == 1
     }
 
     /// Number of set bits.
     pub fn count(&self) -> usize {
-        self.blocks
-            .iter()
-            .map(|b| b.count_ones() as usize)
-            .sum()
+        self.blocks.iter().map(|b| b.count_ones() as usize).sum()
     }
 
     /// True if no bit is set.
@@ -108,20 +105,17 @@ impl Bitset {
 
     /// Iterate over the indices of set bits in increasing order.
     pub fn iter_ones(&self) -> impl Iterator<Item = usize> + '_ {
-        self.blocks
-            .iter()
-            .enumerate()
-            .flat_map(|(bi, &block)| {
-                let mut b = block;
-                std::iter::from_fn(move || {
-                    if b == 0 {
-                        return None;
-                    }
-                    let t = b.trailing_zeros() as usize;
-                    b &= b - 1;
-                    Some(bi * 64 + t)
-                })
+        self.blocks.iter().enumerate().flat_map(|(bi, &block)| {
+            let mut b = block;
+            std::iter::from_fn(move || {
+                if b == 0 {
+                    return None;
+                }
+                let t = b.trailing_zeros() as usize;
+                b &= b - 1;
+                Some(bi * 64 + t)
             })
+        })
     }
 }
 

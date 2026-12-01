@@ -100,10 +100,7 @@ impl LengthBucket {
 
     /// Word `id` as an uppercase string.
     pub fn word_string(&self, id: usize) -> String {
-        self.word(id)
-            .iter()
-            .map(|&l| (b'A' + l) as char)
-            .collect()
+        self.word(id).iter().map(|&l| (b'A' + l) as char).collect()
     }
 
     /// Ids of words having `letter` (`0..26`) at `pos`.
@@ -168,7 +165,11 @@ pub struct Dictionary {
 impl Dictionary {
     /// Build from raw entries. Entries are normalized with [`normalize_word`]; invalid ones are
     /// skipped and duplicates (after normalization) are kept once. Ids are alphabetical.
-    pub fn from_words<I, S>(raw: I) -> Self where I: IntoIterator<Item = S>, S: AsRef<str> {
+    pub fn from_words<I, S>(raw: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
         let unique: BTreeSet<String> = raw
             .into_iter()
             .filter_map(|w| normalize_word(w.as_ref()))
@@ -192,11 +193,10 @@ impl Dictionary {
         let value: serde_json::Value = serde_json::from_str(&text).map_err(DictError::Json)?;
         let list = match &value {
             serde_json::Value::Array(a) => a,
-            serde_json::Value::Object(o) =>
-                o
-                    .get("words")
-                    .and_then(|w| w.as_array())
-                    .ok_or(DictError::Format("object without a \"words\" array"))?,
+            serde_json::Value::Object(o) => o
+                .get("words")
+                .and_then(|w| w.as_array())
+                .ok_or(DictError::Format("object without a \"words\" array"))?,
             _ => {
                 return Err(DictError::Format("expected an array or {\"words\": [...]}"));
             }
@@ -234,9 +234,7 @@ impl Dictionary {
         let Some(set) = b.filter(pattern) else {
             return Vec::new();
         };
-        set.iter_ones()
-            .map(|id| b.word_string(id))
-            .collect()
+        set.iter_ones().map(|id| b.word_string(id)).collect()
     }
 
     /// True if `word` (uppercase, no wildcards) is in the dictionary.
@@ -271,7 +269,10 @@ mod tests {
     #[test]
     fn normalization() {
         assert_eq!(normalize_word("été").as_deref(), Some("ETE"));
-        assert_eq!(normalize_word("porte-monnaie").as_deref(), Some("PORTEMONNAIE"));
+        assert_eq!(
+            normalize_word("porte-monnaie").as_deref(),
+            Some("PORTEMONNAIE")
+        );
         assert_eq!(normalize_word("l'an").as_deref(), Some("LAN"));
         assert_eq!(normalize_word("Œuf").as_deref(), Some("OEUF"));
         assert_eq!(normalize_word("bi").as_deref(), Some("BI"));
@@ -312,10 +313,7 @@ mod tests {
         let b = d.bucket(3).unwrap();
         let words: Vec<String> = (0..b.count()).map(|i| b.word_string(i)).collect();
         assert_eq!(words, vec!["ETE", "LAN", "RAS", "RAT", "ROT"]);
-        let r_first: Vec<usize> = b
-            .with_letter(0, b'R' - b'A')
-            .iter_ones()
-            .collect();
+        let r_first: Vec<usize> = b.with_letter(0, b'R' - b'A').iter_ones().collect();
         assert_eq!(r_first, vec![2, 3, 4]);
     }
 
