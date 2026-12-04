@@ -23,30 +23,51 @@ goes into one question: _which words still fit this slot?_ This project answers 
 ## Usage
 
 ```sh
-cargo run --release -- CHA_ ___TE            # query dictionary patterns
-cargo run --release -- skeleton 9 13 0.12 42 # black-square layout: width height ratio seed
-cargo run --release -- fill 9 13 0.12 42     # layout + words (retries a new layout as needed)
-cargo run --release -- fill example          # fill the 9×13 example layout
-cargo test                                   # the real-dictionary test needs the JSON file
+cargo run --release -- gen                          # random 9×13 crossword
+cargo run --release -- gen --example                # fill the 9×13 example layout
+cargo run --release -- gen --width 15 --height 15 --black 0.15 --seed 42 --threads 1
+cargo run --release -- gen --json                   # machine-readable output
+cargo run --release -- bench --width 11 --height 11 --count 100
+cargo run --release -- skeleton --width 9 --height 13   # black squares only
+cargo run --release -- words CHA_ ___TE             # query dictionary patterns
+cargo run --release -- --help                       # every option
+cargo test                                          # the real-dictionary test needs the JSON file
 ```
 
-Example (`fill example 1`, 5 ms):
+`--seed` makes a run reproducible when combined with `--threads 1`. With several threads,
+whichever thread finishes first wins.
+
+Example (`gen --seed 1`, 25 ms):
 
 ```
-E T A G E A S S E
-M I R # P E S O N
-B R A M E R # P T
-L # B A L A F R E
-A V I S A # L A S
-V E S S I G O N #
-E T A I # E T O C
-R I # F I A T # H
-O S E # L I A G E
-N # S K I S # L V
-S E C H E # D U E
-# C H A N G E A T
-G U E T # O P U S
+    1 2 3 4 5 6 7 8 9
+ A  E S P E R A M E S
+ B  H A R C E L E R A
+ C  # F O R C E R # C
+ D  S A M U R A I S #
+ E  U R E # I S S U E
+ F  M I N E E # E # L
+ G  A P E U R A # E O
+ H  C H E R # I S T #
+ I  # O # O C T U O R
+ J  S T I P E # R U E
+ K  C O V E R G I R L
+ L  I # R E N A R D A
+ M  A M E N E Z # I X
+
+Horizontalement
+  A  ESPERAMES
+  B  HARCELERA
+  ...
+Verticalement
+  1  EH / SUMAC / SCIA
+  2  SAFARIPHOTO
+  ...
 ```
+
+Word quality is not handled yet: the dictionary includes abbreviations and rare words
+(`IX`, `EO`, `IST`). Per-word difficulty and rarity come with the dictionary update in the
+last step.
 
 ### Black-square rules
 
@@ -85,8 +106,22 @@ dropped.
       | 13×13 | 12%   | 1.0–6.5 s       |
       | 15×15 | 15%   | 21–523 ms       |
       | 15×15 | 12%   | 2.8–24 s        |
-- [ ] Step 4: parallel restarts and `gen` / `bench` CLI
-- [ ] Step 5: benchmarks for 7×7 to 15×15
+
+- [x] **Step 4: parallel generation and CLI** (`src/generate.rs`, `src/main.rs`): every thread
+      runs short attempts with a fresh layout and word order, with budgets following the Luby
+      sequence; the first success stops the others. `bench`, 16 threads:
+
+      | Size  | Black | Solved  | Median  | p95    | Max    |
+      | ----- | ----- | ------- | ------- | ------ | ------ |
+      | 7×7   | 12%   | 100/100 | 1.2 ms  | 1.8 ms | 2.5 ms |
+      | 9×9   | 12%   | 100/100 | 6.1 ms  | 8.2 ms | 9.6 ms |
+      | 9×13  | 12%   | 100/100 | 15.7 ms | 23 ms  | 38 ms  |
+      | 11×11 | 12%   | 100/100 | 14.2 ms | 19.9 ms| 38 ms  |
+      | 13×13 | 12%   | 50/50   | 156 ms  | 1.1 s  | 1.3 s  |
+      | 15×15 | 15%   | 50/50   | 28 ms   | 53 ms  | 71 ms  |
+      | 15×15 | 12%   | 49/50   | 2.6 s   | 8.6 s  | 9.3 s  |
+
+- [ ] Step 5: speed up the dense large grids (13×13 and 15×15 at 12%)
 - [ ] Step 6: WASM web page and clues
 
 ## License
