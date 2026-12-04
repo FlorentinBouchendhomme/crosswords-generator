@@ -8,9 +8,11 @@
 //! - [`slots`]: across/down word slots and their crossings.
 //! - [`skeleton`]: random black-square layout generator.
 //! - [`solver`]: fills a layout with words (bitset domains, arc consistency, backtracking).
+//! - [`generate`]: layout + fill with randomized restarts on several threads.
 
 pub mod bitset;
 pub mod dict;
+pub mod generate;
 pub mod grid;
 pub mod rng;
 pub mod skeleton;
