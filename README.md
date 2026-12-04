@@ -13,10 +13,15 @@ goes into one question: _which words still fit this slot?_ This project answers 
 
 - **Bitset word index.** Words are grouped by length. For each `(position, letter)` pair there
   is a bitset of the matching words. The pattern `C_A_` is the AND of two bitsets, and the
-  number of candidates is a popcount.
+  number of candidates is a popcount. During search, each slot's candidates are a sparse
+  bitset that skips its empty blocks, so a slot with 40 words left costs as little as its
+  size, not the 40,000 words of its length.
 - **Arc consistency.** Each cell keeps a 26-bit mask of the letters it can still take.
   Every placed word narrows the crossing slots, and those narrow their own crossings, until
   nothing changes. Dead ends are detected before the search walks into them.
+- **Good choices first.** The next slot is the one with the fewest candidates, weighted by
+  how often it has caused dead ends so far. Its words are tried in order of how many options
+  they leave to the crossing slots.
 - **Restarts across threads.** Many short randomized searches run in parallel. The
   first one to succeed wins and the others stop.
 
@@ -26,6 +31,7 @@ goes into one question: _which words still fit this slot?_ This project answers 
 cargo run --release -- gen                          # random 9×13 crossword
 cargo run --release -- gen --example                # fill the 9×13 example layout
 cargo run --release -- gen --width 15 --height 15 --black 0.15 --seed 42 --threads 1
+cargo run --release -- gen --width 15 --height 15 --max-len 15   # allow 15-letter words
 cargo run --release -- gen --json                   # machine-readable output
 cargo run --release -- bench --width 11 --height 11 --count 100
 cargo run --release -- skeleton --width 9 --height 13   # black squares only
@@ -79,7 +85,10 @@ A layout is valid when:
 - all white cells are connected;
 - 2-letter words are capped (default: one per 20 cells), because French has only ~200 of them;
 - black squares are spread out: by default at most `ceil(blacks / rows)` per row and
-  `ceil(blacks / columns)` per column (2 and 2 on a 9×13 grid).
+  `ceil(blacks / columns)` per column (2 and 2 on a 9×13 grid);
+- words are at most 11 letters on grids larger than 13 (`--max-len` changes it). Long French
+  words rarely interlock: a 15×15 grid at 12% with no limit has about ten 10+ letter slots,
+  and fills about 10× slower.
 
 The dictionary is read from `all_french_words_normalized.json`. It can be `{"words": [...]}` or
 a plain JSON array. Entries are uppercased, accents are removed, hyphens, spaces and
@@ -121,7 +130,21 @@ dropped.
       | 15×15 | 15%   | 50/50   | 28 ms   | 53 ms  | 71 ms  |
       | 15×15 | 12%   | 49/50   | 2.6 s   | 8.6 s  | 9.3 s  |
 
-- [ ] Step 5: speed up the dense large grids (13×13 and 15×15 at 12%)
+- [x] **Step 5: faster search** (`src/domain.rs`, `src/solver.rs`, `src/skeleton.rs`):
+      sparse reversible domains with residues, word ordering by crossing options, dom/wdeg
+      slot choice, and the word-length cap. `bench`, 16 threads:
+
+      | Size  | Black | Max word | Solved  | Median  | p95     | Max     |
+      | ----- | ----- | -------- | ------- | ------- | ------- | ------- |
+      | 7×7   | 12%   | –        | 100/100 | 2.1 ms  | 2.5 ms  | 2.9 ms  |
+      | 9×9   | 12%   | –        | 100/100 | 6.5 ms  | 8.5 ms  | 10 ms   |
+      | 9×13  | 12%   | –        | 100/100 | 11.9 ms | 15.8 ms | 20 ms   |
+      | 11×11 | 12%   | –        | 100/100 | 13.9 ms | 23 ms   | 46 ms   |
+      | 13×13 | 12%   | –        | 100/100 | 69 ms   | 239 ms  | 499 ms  |
+      | 15×15 | 15%   | 11       | 50/50   | 20 ms   | 26 ms   | 31 ms   |
+      | 15×15 | 12%   | 11       | 100/100 | 80 ms   | 278 ms  | 387 ms  |
+      | 15×15 | 12%   | 15       | 30/30   | 814 ms  | 2.6 s   | 6.5 s   |
+
 - [ ] Step 6: WASM web page and clues
 
 ## License
