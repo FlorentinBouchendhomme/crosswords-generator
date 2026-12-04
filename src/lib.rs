@@ -1,7 +1,8 @@
 //! Fast French crossword grid generator.
 //!
 //! Modules:
-//! - [`bitset`]: fixed-size bitsets used as word-candidate domains.
+//! - [`bitset`]: fixed-size bitsets (the dictionary index).
+//! - [`domain`]: reversible sparse bitsets, the word-candidate domains during search.
 //! - [`dict`]: dictionary loading, normalization and the `(length, position, letter)` bitset index.
 //! - [`rng`]: small seeded random number generator (reproducible, WASM-friendly).
 //! - [`grid`]: black/white layout and the black-square rules.
@@ -12,6 +13,7 @@
 
 pub mod bitset;
 pub mod dict;
+pub mod domain;
 pub mod generate;
 pub mod grid;
 pub mod rng;

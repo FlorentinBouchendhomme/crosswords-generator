@@ -1,13 +1,16 @@
 //! Grid filler: backtracking search with full arc consistency on bitset domains.
 //!
 //! State:
-//! - each slot has a **domain**: a [`Bitset`] over the dictionary words of its length;
+//! - each slot has a **domain**: a sparse [`Domain`] bitset over the dictionary words of its
+//!   length, which skips all-zero blocks;
 //! - each white cell has a **letter mask**: 26 bits, the letters it can still hold.
 //!
 //! Propagation ([`Search::revise`]) keeps both in sync until nothing changes:
 //! 1. letters removed from a cell's mask remove the matching words from the slot's domain
-//!    (one bitset AND-NOT per removed letter);
-//! 2. the letters still used by the domain at each position narrow the cell masks;
+//!    (one bitset AND-NOT per removed letter, or one AND with the union of the kept letters
+//!    when fewer letters are kept than removed);
+//! 2. the letters still used by the domain at each position narrow the cell masks (each
+//!    probe first tries the block where that letter was last found);
 //! 3. a narrowed cell queues the crossing slot for revision.
 //!
 //! An empty domain or mask is a dead end, detected before the search commits further.
@@ -15,8 +18,8 @@
 //! random order, and undoes changes through a trail. Placing a word removes it from every other
 //! slot of the same length, so no word appears twice.
 
-use crate::bitset::Bitset;
 use crate::dict::{Dictionary, LengthBucket, ALPHABET};
+use crate::domain::Domain;
 use crate::grid::Grid;
 use crate::rng::Rng;
 use crate::slots::SlotMap;
@@ -163,7 +166,8 @@ enum Abort {
 
 /// One saved value, restored when backtracking.
 enum Undo {
-    Domain(usize, Bitset),
+    /// Slot, active block count, start of its saved blocks in `Search::saved`.
+    Domain(usize, usize, usize),
     Mask(usize, u32),
     Applied(usize, u32),
     Assigned(usize),
@@ -175,7 +179,7 @@ struct Search<'a, 's> {
     buckets: Vec<&'a LengthBucket>,
     /// Slots grouped by length, for duplicate removal.
     same_len: Vec<Vec<usize>>,
-    domains: Vec<Bitset>,
+    domains: Vec<Domain>,
     /// Letter mask of each cell (0 for black squares).
     masks: Vec<u32>,
     /// `applied[applied_at[s] + p]`: the cell mask the domain of slot `s` was last filtered
@@ -186,6 +190,8 @@ struct Search<'a, 's> {
     assigned: Vec<bool>,
 
     trail: Vec<Undo>,
+    /// Saved domain blocks, referenced by `Undo::Domain` (a stack, like the trail).
+    saved: Vec<(u32, u64)>,
     /// `(trail length, parent level)` of each open level.
     levels: Vec<(usize, u64)>,
     level: u64,
@@ -197,6 +203,13 @@ struct Search<'a, 's> {
     queue: VecDeque<usize>,
     queued: Vec<bool>,
     support: Vec<u32>,
+    /// `residues[(applied_at[s] + p) * 26 + letter]`: block of slot `s`'s domain where that
+    /// letter was last found at position `p`. Only a hint, so it is never undone.
+    residues: Vec<u32>,
+
+    /// Failure count of each slot (dom/wdeg): how often its revision hit a dead end. Learned
+    /// during the search and never undone.
+    weights: Vec<u32>,
 
     rng: Rng,
     limits: Limits<'s>,
@@ -232,7 +245,10 @@ impl<'a, 's> Search<'a, 's> {
             .collect();
         let mut search = Search {
             map,
-            domains: buckets.iter().map(|b| b.all()).collect(),
+            domains: buckets
+                .iter()
+                .map(|b| Domain::from_bitset(&b.all()))
+                .collect(),
             buckets,
             same_len,
             masks,
@@ -240,6 +256,7 @@ impl<'a, 's> Search<'a, 's> {
             applied_at,
             assigned: vec![false; n],
             trail: Vec::new(),
+            saved: Vec::new(),
             levels: Vec::new(),
             level: 0,
             next_level: 0,
@@ -248,6 +265,8 @@ impl<'a, 's> Search<'a, 's> {
             queue: VecDeque::with_capacity(n),
             queued: vec![false; n],
             support: vec![0; max_len],
+            residues: vec![0; total * ALPHABET],
+            weights: vec![1; n],
             rng,
             limits,
             nodes: 0,
@@ -269,7 +288,10 @@ impl<'a, 's> Search<'a, 's> {
         let (len, parent) = self.levels.pop().expect("pop without push");
         while self.trail.len() > len {
             match self.trail.pop().unwrap() {
-                Undo::Domain(s, d) => self.domains[s] = d,
+                Undo::Domain(s, limit, start) => {
+                    self.domains[s].restore(limit, &self.saved[start..]);
+                    self.saved.truncate(start);
+                }
                 Undo::Mask(c, m) => self.masks[c] = m,
                 Undo::Applied(i, m) => self.applied[i] = m,
                 Undo::Assigned(s) => self.assigned[s] = false,
@@ -281,7 +303,9 @@ impl<'a, 's> Search<'a, 's> {
     fn save_domain(&mut self, s: usize) {
         if self.domain_saved[s] != self.level {
             self.domain_saved[s] = self.level;
-            self.trail.push(Undo::Domain(s, self.domains[s].clone()));
+            let start = self.saved.len();
+            let limit = self.domains[s].save(&mut self.saved);
+            self.trail.push(Undo::Domain(s, limit, start));
         }
     }
 
@@ -314,6 +338,7 @@ impl<'a, 's> Search<'a, 's> {
         while let Some(s) = self.queue.pop_front() {
             self.queued[s] = false;
             if !self.revise(s) {
+                self.weights[s] += 1;
                 for s in self.queue.drain(..) {
                     self.queued[s] = false;
                 }
@@ -334,18 +359,35 @@ impl<'a, 's> Search<'a, 's> {
         for (p, &cell) in cells.iter().enumerate() {
             let current = self.masks[cell];
             let mut removed = self.applied[base + p] & !current;
-            if removed != 0 {
-                self.save_domain(s);
+            if removed == 0 {
+                continue;
+            }
+            self.save_domain(s);
+            let domain = &mut self.domains[s];
+            if removed.count_ones() <= current.count_ones() {
                 while removed != 0 {
                     let letter = removed.trailing_zeros() as u8;
                     removed &= removed - 1;
-                    self.domains[s].and_not_with(bucket.with_letter(p, letter));
+                    domain.and_not_with(bucket.with_letter(p, letter));
                 }
-                self.set_applied(base + p, current);
+            } else {
+                let mut kept: [&[u64]; ALPHABET] = [&[]; ALPHABET];
+                let mut n = 0;
+                let mut letters = current;
+                while letters != 0 {
+                    kept[n] = bucket
+                        .with_letter(p, letters.trailing_zeros() as u8)
+                        .blocks();
+                    letters &= letters - 1;
+                    n += 1;
+                }
+                let kept = &kept[..n];
+                domain.retain_blocks(|b| kept.iter().fold(0, |acc, set| acc | set[b]));
             }
+            self.set_applied(base + p, current);
         }
         let domain = &self.domains[s];
-        if domain.none() {
+        if domain.is_empty() {
             return false;
         }
 
@@ -354,7 +396,7 @@ impl<'a, 's> Search<'a, 's> {
         let len = cells.len();
         let mut support = std::mem::take(&mut self.support);
         support[..len].fill(0);
-        if domain.count() * len <= ALPHABET * domain.blocks().len() {
+        if domain.count() * len <= ALPHABET * domain.active_blocks() {
             for id in domain.iter_ones() {
                 for (p, &letter) in bucket.word(id).iter().enumerate() {
                     support[p] |= 1 << letter;
@@ -366,7 +408,8 @@ impl<'a, 's> Search<'a, 's> {
                 while candidates != 0 {
                     let letter = candidates.trailing_zeros();
                     candidates &= candidates - 1;
-                    if domain.intersects(bucket.with_letter(p, letter as u8)) {
+                    let hint = &mut self.residues[(base + p) * ALPHABET + letter as usize];
+                    if domain.intersects(bucket.with_letter(p, letter as u8), hint) {
                         support[p] |= 1 << letter;
                     }
                 }
@@ -404,15 +447,14 @@ impl<'a, 's> Search<'a, 's> {
         self.trail.push(Undo::Assigned(s));
         self.assigned[s] = true;
         self.save_domain(s);
-        self.domains[s].clear_all();
-        self.domains[s].set(word);
+        self.domains[s].keep_only(word);
         self.enqueue(s);
         let len = self.map.slots[s].len();
         for i in 0..self.same_len[len].len() {
             let other = self.same_len[len][i];
-            if other != s && !self.assigned[other] && self.domains[other].get(word) {
+            if other != s && !self.assigned[other] && self.domains[other].contains(word) {
                 self.save_domain(other);
-                self.domains[other].clear(word);
+                self.domains[other].remove(word);
                 self.enqueue(other);
             }
         }
@@ -423,10 +465,8 @@ impl<'a, 's> Search<'a, 's> {
         (0..self.map.len())
             .filter(|&s| !self.assigned[s])
             .min_by_key(|&s| {
-                (
-                    self.domains[s].count(),
-                    std::cmp::Reverse(self.map.crossings[s].len()),
-                )
+                let ratio = self.domains[s].count() as u64 * 1024 / u64::from(self.weights[s]);
+                (ratio, std::cmp::Reverse(self.map.crossings[s].len()))
             })
     }
 
@@ -452,8 +492,7 @@ impl<'a, 's> Search<'a, 's> {
         let Some(s) = self.pick_slot() else {
             return Ok(true);
         };
-        let mut candidates: Vec<usize> = self.domains[s].iter_ones().collect();
-        self.rng.shuffle(&mut candidates);
+        let candidates = self.ordered_candidates(s);
         for word in candidates {
             self.tick()?;
             self.push_level();
@@ -464,6 +503,48 @@ impl<'a, 's> Search<'a, 's> {
             self.pop_level();
         }
         Ok(false)
+    }
+
+    /// Words of slot `s`, best first: a word scores the sum over its open crossings of
+    /// ln(words left in the crossing slot with that letter), so words that keep their
+    /// neighbours flexible are tried first. Ties keep a random order.
+    fn ordered_candidates(&mut self, s: usize) -> Vec<usize> {
+        let mut candidates: Vec<usize> = self.domains[s].iter_ones().collect();
+        self.rng.shuffle(&mut candidates);
+        if candidates.len() < 2 {
+            return candidates;
+        }
+        let map = self.map;
+        let cells = &map.slots[s].cells;
+        // weight[p * 26 + letter], 0 for positions without an open crossing.
+        let mut weight = vec![0f32; cells.len() * ALPHABET];
+        for x in &map.crossings[s] {
+            if self.assigned[x.other] {
+                continue;
+            }
+            let other = &self.domains[x.other];
+            let bucket = self.buckets[x.other];
+            let mut letters = self.masks[cells[x.pos]];
+            while letters != 0 {
+                let l = letters.trailing_zeros() as usize;
+                letters &= letters - 1;
+                let n = other.and_count(bucket.with_letter(x.other_pos, l as u8));
+                weight[x.pos * ALPHABET + l] = (n as f32).max(0.5).ln();
+            }
+        }
+        let bucket = self.buckets[s];
+        let mut scored: Vec<(f32, usize)> = candidates
+            .into_iter()
+            .map(|id| {
+                let w = bucket.word(id);
+                let score = (0..w.len())
+                    .map(|p| weight[p * ALPHABET + w[p] as usize])
+                    .sum();
+                (score, id)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        scored.into_iter().map(|(_, id)| id).collect()
     }
 
     fn fill(&self, grid: &Grid) -> Fill {
