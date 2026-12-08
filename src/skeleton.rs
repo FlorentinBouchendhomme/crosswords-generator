@@ -1,13 +1,20 @@
 //! Random black-square layout generator.
 //!
-//! Randomized greedy: visit cells in random order and blacken each one if the grid still
-//! satisfies every rule afterwards, until the target number of black squares is reached. If a
-//! pass ends short of the target, start over with a new order. Grids are at most a few hundred
-//! cells, so re-checking the rules after each placement costs microseconds.
+//! Randomized greedy, in two phases per attempt:
+//! 1. while some white run is longer than `max_word_len`, blacken a cell inside it (preferring
+//!    cells that leave both pieces short enough);
+//! 2. visit the remaining cells in random order and blacken each one if the grid still
+//!    satisfies every rule afterwards, until the target number of black squares is reached.
+//!
+//! If an attempt ends short of the target, start over with a new order. Grids are at most a few
+//! hundred cells, so re-checking the rules after each placement costs microseconds.
 
 use crate::grid::Grid;
 use crate::rng::Rng;
 use std::fmt;
+
+/// Default word-length cap on grids larger than 13 (see [`SkeletonParams::max_word_len`]).
+pub const DEFAULT_MAX_WORD_LEN: usize = 11;
 
 /// Parameters of [`generate_skeleton`].
 #[derive(Clone, Debug, PartialEq)]
@@ -26,13 +33,17 @@ pub struct SkeletonParams {
     /// `ceil(target / columns)` per column).
     pub max_blacks_per_row: Option<usize>,
     pub max_blacks_per_col: Option<usize>,
+    /// Longest word allowed (`None` = no limit). Long French words rarely interlock, so on
+    /// large grids a few 12- to 15-letter slots make filling far slower.
+    pub max_word_len: Option<usize>,
     /// Greedy passes to try before giving up.
     pub attempts: usize,
 }
 
 impl SkeletonParams {
     /// Defaults for a `width` x `height` grid: 12% black, no adjacent blacks, about one
-    /// 2-letter slot per 20 cells, black squares spread evenly over rows and columns.
+    /// 2-letter slot per 20 cells, black squares spread evenly over rows and columns, and
+    /// words of at most [`DEFAULT_MAX_WORD_LEN`] letters on grids larger than 13.
     pub fn new(width: usize, height: usize) -> Self {
         SkeletonParams {
             width,
@@ -42,6 +53,7 @@ impl SkeletonParams {
             max_two_letter_slots: (width * height) / 20,
             max_blacks_per_row: None,
             max_blacks_per_col: None,
+            max_word_len: (width.max(height) > 13).then_some(DEFAULT_MAX_WORD_LEN),
             attempts: 200,
         }
     }
@@ -84,7 +96,8 @@ impl fmt::Display for SkeletonError {
 impl std::error::Error for SkeletonError {}
 
 /// Generate a grid with exactly `params.target_blacks()` black squares that passes
-/// [`Grid::validate`] and has at most `params.max_two_letter_slots` 2-letter slots.
+/// [`Grid::validate`], has at most `params.max_two_letter_slots` 2-letter slots and no word
+/// longer than `params.max_word_len`.
 pub fn generate_skeleton(params: &SkeletonParams, rng: &mut Rng) -> Result<Grid, SkeletonError> {
     let target = params.target_blacks();
     let (row_cap, col_cap) = (params.row_cap(), params.col_cap());
@@ -96,24 +109,54 @@ pub fn generate_skeleton(params: &SkeletonParams, rng: &mut Rng) -> Result<Grid,
         let mut col_blacks = vec![0; params.width];
         let mut pairs = 0;
         let mut placed = 0;
-        rng.shuffle(&mut order);
-        for &cell in &order {
-            if placed == target {
-                break;
-            }
+        let mut place = |grid: &mut Grid, cell: usize| {
             let (r, c) = grid.pos(cell);
-            if row_blacks[r] >= row_cap || col_blacks[c] >= col_cap {
-                continue;
+            if placed == target || row_blacks[r] >= row_cap || col_blacks[c] >= col_cap {
+                return false;
             }
-            if let Some(new_pairs) = try_place(&mut grid, cell, pairs, params) {
-                pairs = new_pairs;
-                placed += 1;
-                row_blacks[r] += 1;
-                col_blacks[c] += 1;
+            match try_place(grid, cell, pairs, params) {
+                Some(new_pairs) => {
+                    pairs = new_pairs;
+                    placed += 1;
+                    row_blacks[r] += 1;
+                    col_blacks[c] += 1;
+                    true
+                }
+                None => false,
+            }
+        };
+
+        // Phase 1: break the runs that are too long.
+        let mut long_ok = true;
+        if let Some(cap) = params.max_word_len {
+            while let Some(run) = runs(&grid).into_iter().find(|run| run.len() > cap) {
+                let mut cells = run.clone();
+                rng.shuffle(&mut cells);
+                // Cells that leave both pieces within the cap first.
+                let fits = |cell: &usize| {
+                    let i = run.iter().position(|x| x == cell).unwrap();
+                    i.max(run.len() - 1 - i) <= cap
+                };
+                cells.sort_by_key(|cell| !fits(cell));
+                if !cells.into_iter().any(|cell| place(&mut grid, cell)) {
+                    long_ok = false;
+                    break;
+                }
             }
         }
-        if placed == target {
+
+        // Phase 2: random placements up to the target.
+        if long_ok {
+            rng.shuffle(&mut order);
+            for &cell in &order {
+                place(&mut grid, cell);
+            }
+        }
+        if long_ok && placed == target {
             debug_assert!(grid.validate(params.max_adjacent_pairs).is_ok());
+            debug_assert!(params
+                .max_word_len
+                .is_none_or(|cap| runs(&grid).iter().all(|r| r.len() <= cap)));
             return Ok(grid);
         }
         best = best.max(placed);
@@ -145,6 +188,26 @@ fn try_place(grid: &mut Grid, cell: usize, pairs: usize, p: &SkeletonParams) -> 
         grid.set_black(r, c, false);
         None
     }
+}
+
+/// Every across and down run of 2+ white cells, as flat cell indices.
+fn runs(grid: &Grid) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    let lines = (0..grid.height())
+        .map(|r| {
+            (0..grid.width())
+                .map(|c| grid.idx(r, c))
+                .collect::<Vec<_>>()
+        })
+        .chain((0..grid.width()).map(|c| (0..grid.height()).map(|r| grid.idx(r, c)).collect()));
+    for line in lines {
+        for run in line.split(|&cell| grid.is_black_idx(cell)) {
+            if run.len() >= 2 {
+                out.push(run.to_vec());
+            }
+        }
+    }
+    out
 }
 
 /// Number of across + down white runs of exactly `len` cells.
@@ -230,6 +293,27 @@ mod tests {
             }
             for c in 0..g.width() {
                 assert!((0..g.height()).filter(|&r| g.is_black(r, c)).count() <= 2);
+            }
+        }
+    }
+
+    #[test]
+    fn word_length_cap_is_respected() {
+        let p = SkeletonParams::new(15, 15);
+        assert_eq!(p.max_word_len, Some(DEFAULT_MAX_WORD_LEN));
+        assert_eq!(SkeletonParams::new(9, 13).max_word_len, None);
+        let mut rng = Rng::new(3);
+        for cap in [11, 10] {
+            let mut p = p.clone();
+            p.max_word_len = Some(cap);
+            for _ in 0..20 {
+                let g = generate_skeleton(&p, &mut rng).unwrap();
+                assert!(
+                    SlotMap::new(&g).max_len() <= cap,
+                    "cap {cap}
+{g}"
+                );
+                assert_eq!(g.validate(0), Ok(()));
             }
         }
     }

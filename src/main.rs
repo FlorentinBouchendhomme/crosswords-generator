@@ -79,8 +79,11 @@ struct LayoutArgs {
     /// Maximum number of 2-letter words (default: one per 20 cells).
     #[arg(long)]
     max_two_letter: Option<usize>,
+    /// Longest word allowed (default: 11 on grids larger than 13, no limit otherwise).
+    #[arg(long)]
+    max_len: Option<usize>,
     /// Use the built-in 9x13 example layout instead of a random one.
-    #[arg(long, conflicts_with_all = ["width", "height", "black", "adjacent", "max_two_letter"])]
+    #[arg(long, conflicts_with_all = ["width", "height", "black", "adjacent", "max_two_letter", "max_len"])]
     example: bool,
 }
 
@@ -91,6 +94,9 @@ impl LayoutArgs {
         p.max_adjacent_pairs = self.adjacent;
         if let Some(max) = self.max_two_letter {
             p.max_two_letter_slots = max;
+        }
+        if let Some(max) = self.max_len {
+            p.max_word_len = Some(max);
         }
         p
     }
@@ -107,11 +113,13 @@ impl LayoutArgs {
         if self.example {
             "example 9x13".into()
         } else {
+            let max_len = self.skeleton_params().max_word_len;
             format!(
-                "{}x{} black={:.0}%",
+                "{}x{} black={:.0}% max-len={}",
                 self.width,
                 self.height,
-                self.black * 100.0
+                self.black * 100.0,
+                max_len.map_or("none".into(), |m| m.to_string())
             )
         }
     }
